@@ -1,0 +1,118 @@
+# 文玩核桃检测与匹配系统配置文件
+
+# 图像预处理配置
+preprocessing:
+  # 图像尺寸调整
+  target_size: [224, 224]
+  # 背景分割阈值
+  segmentation_threshold: 127
+  # 图像增强参数
+  enhancement:
+    contrast: 1.2
+    brightness: 0
+    sharpness: 1.5
+  # 边缘检测参数
+  edge_detection:
+    lower_threshold: 50
+    upper_threshold: 150
+    aperture_size: 3
+
+# 特征提取配置
+feature_extraction:
+  # 使用的模型
+  model: 'resnet50'
+  # 是否使用预训练权重
+  pretrained: true
+  # 特征向量维度
+  feature_dim: 2048
+  # 图像归一化参数
+  normalization:
+    mean: [0.485, 0.456, 0.406]
+    std: [0.229, 0.224, 0.225]
+  # 设备选择（cuda或cpu）
+  device: 'cuda'
+
+# 数据库配置
+database:
+  # 数据库文件路径
+  db_path: 'data/walnut.db'
+  # 特征向量表名
+  feature_table: 'walnut_features'
+  # 档案表名
+  profile_table: 'walnut_profiles'
+
+# 品相评分配置
+scoring:
+  # 传统单维评分权重（保留兼容）
+  weights:
+    shape: 0.35  # 形状规整度
+    texture: 0.30  # 纹理丰富度
+    symmetry: 0.20  # 对称性
+    size: 0.15  # 尺寸大小
+
+  # 多维评分权重（新架构）
+  weights_multi_dim:
+    texture: 0.40      # 纹路（40%权重）
+    shape: 0.30        # 形状（30%权重）
+    cortex: 0.20       # 皮质（20%权重）
+    size_symmetry: 0.10  # 尺寸对称（10%权重）
+
+  # 子模型配置
+  submodels:
+    texture:
+      name: '纹路评分子模型'
+      feature_dim: 256
+    shape:
+      name: '形状评分子模型'
+      feature_dim: 64
+    cortex:
+      name: '皮质评分子模型'
+      feature_dim: 128
+    size_symmetry:
+      name: '尺寸对称评分子模型'
+      feature_dim: 32
+
+  # 做旧检测阈值配置
+  aging_detection:
+    chemical:
+      color_uniformity_threshold: 0.85
+      blue_bias_threshold: 0.15
+      gloss_uniformity_threshold: 0.90
+    dye:
+      saturation_threshold: 0.85
+      channel_correlation_threshold: 0.95
+      gradient_smoothness_threshold: 0.90
+    heat:
+      dark_spots_threshold: 0.15
+      color_irregularity_threshold: 0.40
+
+  # 评分等级
+  grades:
+    - name: '极品'
+      min_score: 90
+    - name: '精品'
+      min_score: 80
+    - name: '上品'
+      min_score: 70
+    - name: '中品'
+      min_score: 60
+    - name: '下品'
+      min_score: 0
+
+# 相似度匹配配置
+matching:
+  # 相似度阈值
+  similarity_threshold: 0.85
+  # 匹配结果数量
+  top_k: 5
+  # 相似度计算方法（cosine, euclidean）
+  method: 'cosine'
+
+# 数据路径配置
+paths:
+  # 原始图像存储路径
+  raw_data: 'data/raw'
+  # 处理后图像存储路径
+  processed_data: 'data/processed'
+  # 模型存储路径
+  models: 'models'
