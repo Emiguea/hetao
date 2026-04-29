@@ -1,5 +1,10 @@
 from .quality_scorer import QualityScorer
-from .base_submodel import BaseSubModel
+from .base_submodel import (
+    BaseSubModel,
+    load_config,
+    find_config_file,
+    DEFAULT_CONFIG
+)
 from .texture_submodel import TextureSubModel
 from .shape_submodel import ShapeSubModel
 from .cortex_submodel import (
@@ -18,6 +23,9 @@ from .multi_dim_scorer import (
 __all__ = [
     'QualityScorer',
     'BaseSubModel',
+    'load_config',
+    'find_config_file',
+    'DEFAULT_CONFIG',
     'TextureSubModel',
     'ShapeSubModel',
     'CortexSubModel',

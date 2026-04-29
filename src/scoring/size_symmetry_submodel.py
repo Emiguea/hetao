@@ -14,14 +14,24 @@ class SizeSymmetrySubModel(BaseSubModel):
     - 中心对称性：旋转对称度
     """
 
-    def __init__(self, config_path: str = 'config/config.yaml'):
+    def __init__(self,
+                 config_path: Optional[str] = None,
+                 use_default_config: bool = True,
+                 verbose: bool = False):
         """
         初始化尺寸对称评分子模型
 
         Args:
-            config_path: 配置文件路径
+            config_path: 配置文件路径（可选，会自动搜索）
+            use_default_config: 配置文件不存在时是否使用默认配置
+            verbose: 是否输出详细信息
         """
-        super().__init__(config_path, model_name='size_symmetry')
+        super().__init__(
+            config_path=config_path,
+            model_name='size_symmetry',
+            use_default_config=use_default_config,
+            verbose=verbose
+        )
         self.weight = self.weights_config.get('size_symmetry', 0.10)
 
         self._init_standard_size_ranges()

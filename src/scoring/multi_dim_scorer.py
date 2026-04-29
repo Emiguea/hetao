@@ -2,10 +2,14 @@ import numpy as np
 import cv2
 from typing import Dict, Tuple, Optional, Any, List
 from dataclasses import dataclass, field
-import yaml
-import os
+import warnings
 
-from .base_submodel import BaseSubModel
+from .base_submodel import (
+    BaseSubModel,
+    load_config,
+    find_config_file,
+    DEFAULT_CONFIG
+)
 from .texture_submodel import TextureSubModel
 from .shape_submodel import ShapeSubModel
 from .cortex_submodel import CortexSubModel, AgingDetectionResult, AgingType, RiskLevel
@@ -53,35 +57,37 @@ class MultiDimScorer:
         {'name': '下品', 'min_score': 0}
     ]
 
-    def __init__(self, config_path: str = 'config/config.yaml'):
+    def __init__(self,
+                 config_path: Optional[str] = None,
+                 use_default_config: bool = True,
+                 verbose: bool = False):
         """
         初始化多维评分管理器
 
         Args:
-            config_path: 配置文件路径
+            config_path: 配置文件路径（可选，会自动搜索）
+            use_default_config: 配置文件不存在时是否使用默认配置
+            verbose: 是否输出详细信息
+
+        Raises:
+            FileNotFoundError: 当配置文件不存在且不使用默认配置时
         """
         self.config_path = config_path
-        self.config = self._load_config(config_path)
+        self.verbose = verbose
+
+        self.config, self.using_default_config, self.config_used = load_config(
+            config_path=config_path,
+            use_default_on_missing=use_default_config,
+            verbose=verbose
+        )
+
+        if self.using_default_config and verbose:
+            warnings.warn("MultiDimScorer 使用内置默认配置，建议创建 config/config.yaml 文件进行自定义配置")
 
         self.weights = self._extract_weights()
         self.grades = self._extract_grades()
 
-        self._init_submodels()
-
-    def _load_config(self, config_path: str) -> Dict:
-        """
-        加载配置文件
-
-        Args:
-            config_path: 配置文件路径
-
-        Returns:
-            配置字典
-        """
-        if os.path.exists(config_path):
-            with open(config_path, 'r', encoding='utf-8') as f:
-                return yaml.safe_load(f) or {}
-        return {}
+        self._init_submodels(use_default_config=use_default_config, verbose=verbose)
 
     def _extract_weights(self) -> Dict[str, float]:
         """
@@ -111,15 +117,35 @@ class MultiDimScorer:
 
         return self.DEFAULT_GRADES.copy()
 
-    def _init_submodels(self):
+    def _init_submodels(self, use_default_config: bool, verbose: bool):
         """
         初始化四个子模型
+
+        Args:
+            use_default_config: 配置文件不存在时是否使用默认配置
+            verbose: 是否输出详细信息
         """
         self.submodels: Dict[str, BaseSubModel] = {
-            'texture': TextureSubModel(self.config_path),
-            'shape': ShapeSubModel(self.config_path),
-            'cortex': CortexSubModel(self.config_path),
-            'size_symmetry': SizeSymmetrySubModel(self.config_path)
+            'texture': TextureSubModel(
+                config_path=self.config_path,
+                use_default_config=use_default_config,
+                verbose=verbose
+            ),
+            'shape': ShapeSubModel(
+                config_path=self.config_path,
+                use_default_config=use_default_config,
+                verbose=verbose
+            ),
+            'cortex': CortexSubModel(
+                config_path=self.config_path,
+                use_default_config=use_default_config,
+                verbose=verbose
+            ),
+            'size_symmetry': SizeSymmetrySubModel(
+                config_path=self.config_path,
+                use_default_config=use_default_config,
+                verbose=verbose
+            )
         }
 
     def set_weights(self, weights: Dict[str, float]) -> None:
