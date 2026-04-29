@@ -43,12 +43,49 @@ database:
 
 # 品相评分配置
 scoring:
-  # 评分权重
+  # 传统单维评分权重（保留兼容）
   weights:
     shape: 0.35  # 形状规整度
     texture: 0.30  # 纹理丰富度
     symmetry: 0.20  # 对称性
     size: 0.15  # 尺寸大小
+
+  # 多维评分权重（新架构）
+  weights_multi_dim:
+    texture: 0.40      # 纹路（40%权重）
+    shape: 0.30        # 形状（30%权重）
+    cortex: 0.20       # 皮质（20%权重）
+    size_symmetry: 0.10  # 尺寸对称（10%权重）
+
+  # 子模型配置
+  submodels:
+    texture:
+      name: '纹路评分子模型'
+      feature_dim: 256
+    shape:
+      name: '形状评分子模型'
+      feature_dim: 64
+    cortex:
+      name: '皮质评分子模型'
+      feature_dim: 128
+    size_symmetry:
+      name: '尺寸对称评分子模型'
+      feature_dim: 32
+
+  # 做旧检测阈值配置
+  aging_detection:
+    chemical:
+      color_uniformity_threshold: 0.85
+      blue_bias_threshold: 0.15
+      gloss_uniformity_threshold: 0.90
+    dye:
+      saturation_threshold: 0.85
+      channel_correlation_threshold: 0.95
+      gradient_smoothness_threshold: 0.90
+    heat:
+      dark_spots_threshold: 0.15
+      color_irregularity_threshold: 0.40
+
   # 评分等级
   grades:
     - name: '极品'

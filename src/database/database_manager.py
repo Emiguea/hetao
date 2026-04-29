@@ -65,6 +65,17 @@ class DatabaseManager:
                 image_path TEXT,
                 score REAL,
                 grade TEXT,
+                texture_score REAL,
+                shape_score REAL,
+                cortex_score REAL,
+                size_symmetry_score REAL,
+                multi_dim_score REAL,
+                multi_dim_grade TEXT,
+                is_artificial_aging INTEGER DEFAULT 0,
+                aging_type TEXT,
+                aging_risk_level TEXT,
+                aging_confidence REAL,
+                aging_warnings TEXT,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
@@ -78,8 +89,26 @@ class DatabaseManager:
                 deep_features BLOB NOT NULL,
                 texture_features TEXT,
                 shape_features TEXT,
+                cortex_features TEXT,
+                size_symmetry_features TEXT,
                 feature_dim INTEGER,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (walnut_id) REFERENCES {self.profile_table}(walnut_id) ON DELETE CASCADE
+            )
+        ''')
+
+        # 创建评分历史表（用于跟踪评分变更）
+        cursor.execute(f'''
+            CREATE TABLE IF NOT EXISTS scoring_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                walnut_id TEXT NOT NULL,
+                score_type TEXT,
+                old_score REAL,
+                new_score REAL,
+                old_grade TEXT,
+                new_grade TEXT,
+                score_details TEXT,
+                changed_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (walnut_id) REFERENCES {self.profile_table}(walnut_id) ON DELETE CASCADE
             )
         ''')
@@ -88,6 +117,8 @@ class DatabaseManager:
         cursor.execute(f'CREATE INDEX IF NOT EXISTS idx_walnut_id ON {self.profile_table}(walnut_id)')
         cursor.execute(f'CREATE INDEX IF NOT EXISTS idx_score ON {self.profile_table}(score)')
         cursor.execute(f'CREATE INDEX IF NOT EXISTS idx_grade ON {self.profile_table}(grade)')
+        cursor.execute(f'CREATE INDEX IF NOT EXISTS idx_multi_dim_score ON {self.profile_table}(multi_dim_score)')
+        cursor.execute(f'CREATE INDEX IF NOT EXISTS idx_aging_risk ON {self.profile_table}(aging_risk_level)')
 
         conn.commit()
         conn.close()
@@ -163,7 +194,18 @@ class DatabaseManager:
                            description: Optional[str] = None,
                            image_path: Optional[str] = None,
                            score: Optional[float] = None,
-                           grade: Optional[str] = None) -> int:
+                           grade: Optional[str] = None,
+                           texture_score: Optional[float] = None,
+                           shape_score: Optional[float] = None,
+                           cortex_score: Optional[float] = None,
+                           size_symmetry_score: Optional[float] = None,
+                           multi_dim_score: Optional[float] = None,
+                           multi_dim_grade: Optional[str] = None,
+                           is_artificial_aging: Optional[bool] = None,
+                           aging_type: Optional[str] = None,
+                           aging_risk_level: Optional[str] = None,
+                           aging_confidence: Optional[float] = None,
+                           aging_warnings: Optional[List[str]] = None) -> int:
         """
         添加核桃档案
 
@@ -176,8 +218,19 @@ class DatabaseManager:
             acquisition_price: 收购价格
             description: 描述
             image_path: 图像路径
-            score: 评分
-            grade: 等级
+            score: 传统单维评分
+            grade: 传统单维等级
+            texture_score: 纹路评分
+            shape_score: 形状评分
+            cortex_score: 皮质评分
+            size_symmetry_score: 尺寸对称评分
+            multi_dim_score: 多维综合评分
+            multi_dim_grade: 多维综合等级
+            is_artificial_aging: 是否人工做旧
+            aging_type: 做旧类型
+            aging_risk_level: 风险等级
+            aging_confidence: 置信度
+            aging_warnings: 风险警告列表
 
         Returns:
             插入的记录ID
@@ -185,15 +238,28 @@ class DatabaseManager:
         conn = self._get_connection()
         cursor = conn.cursor()
 
+        aging_warnings_json = None
+        if aging_warnings:
+            aging_warnings_json = self._dict_to_json(aging_warnings)
+
+        is_artificial_int = 1 if is_artificial_aging else 0 if is_artificial_aging is not None else None
+
         try:
             cursor.execute(f'''
                 INSERT INTO {self.profile_table}
                 (walnut_id, name, category, origin, acquisition_date, 
-                 acquisition_price, description, image_path, score, grade, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 acquisition_price, description, image_path, score, grade,
+                 texture_score, shape_score, cortex_score, size_symmetry_score,
+                 multi_dim_score, multi_dim_grade,
+                 is_artificial_aging, aging_type, aging_risk_level, aging_confidence, aging_warnings,
+                 created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
                 walnut_id, name, category, origin, acquisition_date,
                 acquisition_price, description, image_path, score, grade,
+                texture_score, shape_score, cortex_score, size_symmetry_score,
+                multi_dim_score, multi_dim_grade,
+                is_artificial_int, aging_type, aging_risk_level, aging_confidence, aging_warnings_json,
                 datetime.now().isoformat(), datetime.now().isoformat()
             ))
 
@@ -213,6 +279,8 @@ class DatabaseManager:
                             deep_features: np.ndarray,
                             texture_features: Optional[Dict] = None,
                             shape_features: Optional[Dict] = None,
+                            cortex_features: Optional[Dict] = None,
+                            size_symmetry_features: Optional[Dict] = None,
                             feature_dim: Optional[int] = None) -> int:
         """
         添加核桃特征向量
@@ -220,8 +288,10 @@ class DatabaseManager:
         Args:
             walnut_id: 核桃唯一标识
             deep_features: 深度特征向量
-            texture_features: 纹理特征字典
+            texture_features: 纹理/纹路特征字典
             shape_features: 形状特征字典
+            cortex_features: 皮质特征字典
+            size_symmetry_features: 尺寸对称特征字典
             feature_dim: 特征维度
 
         Returns:
@@ -230,23 +300,25 @@ class DatabaseManager:
         conn = self._get_connection()
         cursor = conn.cursor()
 
-        # 序列化特征
         deep_features_blob = self._serialize_features(deep_features.astype(np.float32))
         texture_features_json = self._dict_to_json(texture_features) if texture_features else None
         shape_features_json = self._dict_to_json(shape_features) if shape_features else None
+        cortex_features_json = self._dict_to_json(cortex_features) if cortex_features else None
+        size_symmetry_features_json = self._dict_to_json(size_symmetry_features) if size_symmetry_features else None
 
-        # 确定特征维度
         if feature_dim is None:
             feature_dim = len(deep_features)
 
         try:
             cursor.execute(f'''
                 INSERT INTO {self.feature_table}
-                (walnut_id, deep_features, texture_features, shape_features, feature_dim, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                (walnut_id, deep_features, texture_features, shape_features, 
+                 cortex_features, size_symmetry_features, feature_dim, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
                 walnut_id, deep_features_blob, texture_features_json,
-                shape_features_json, feature_dim, datetime.now().isoformat()
+                shape_features_json, cortex_features_json, size_symmetry_features_json,
+                feature_dim, datetime.now().isoformat()
             ))
 
             feature_id = cursor.lastrowid
@@ -309,7 +381,6 @@ class DatabaseManager:
         if row is None:
             return None
 
-        # 反序列化特征
         row_dict = dict(row)
         feature_dim = row_dict['feature_dim']
 
@@ -319,6 +390,8 @@ class DatabaseManager:
 
         row_dict['texture_features'] = self._json_to_dict(row_dict['texture_features'])
         row_dict['shape_features'] = self._json_to_dict(row_dict['shape_features'])
+        row_dict['cortex_features'] = self._json_to_dict(row_dict.get('cortex_features'))
+        row_dict['size_symmetry_features'] = self._json_to_dict(row_dict.get('size_symmetry_features'))
 
         return row_dict
 
@@ -352,7 +425,10 @@ class DatabaseManager:
         cursor = conn.cursor()
 
         cursor.execute(f'''
-            SELECT f.*, p.name, p.score, p.grade
+            SELECT f.*, p.name, p.score, p.grade,
+                   p.texture_score, p.shape_score, p.cortex_score, p.size_symmetry_score,
+                   p.multi_dim_score, p.multi_dim_grade,
+                   p.is_artificial_aging, p.aging_type, p.aging_risk_level
             FROM {self.feature_table} f
             JOIN {self.profile_table} p ON f.walnut_id = p.walnut_id
             ORDER BY f.created_at DESC
@@ -372,6 +448,8 @@ class DatabaseManager:
 
             row_dict['texture_features'] = self._json_to_dict(row_dict['texture_features'])
             row_dict['shape_features'] = self._json_to_dict(row_dict['shape_features'])
+            row_dict['cortex_features'] = self._json_to_dict(row_dict.get('cortex_features'))
+            row_dict['size_symmetry_features'] = self._json_to_dict(row_dict.get('size_symmetry_features'))
 
             features_list.append(row_dict)
 
@@ -388,19 +466,28 @@ class DatabaseManager:
         Returns:
             是否更新成功
         """
-        allowed_fields = ['name', 'category', 'origin', 'acquisition_date',
-                          'acquisition_price', 'description', 'image_path', 'score', 'grade']
+        allowed_fields = [
+            'name', 'category', 'origin', 'acquisition_date',
+            'acquisition_price', 'description', 'image_path', 'score', 'grade',
+            'texture_score', 'shape_score', 'cortex_score', 'size_symmetry_score',
+            'multi_dim_score', 'multi_dim_grade',
+            'is_artificial_aging', 'aging_type', 'aging_risk_level',
+            'aging_confidence', 'aging_warnings'
+        ]
 
-        # 过滤允许的字段
         update_fields = {k: v for k, v in kwargs.items() if k in allowed_fields}
+
+        if 'is_artificial_aging' in update_fields:
+            update_fields['is_artificial_aging'] = 1 if update_fields['is_artificial_aging'] else 0
+
+        if 'aging_warnings' in update_fields and isinstance(update_fields['aging_warnings'], list):
+            update_fields['aging_warnings'] = self._dict_to_json(update_fields['aging_warnings'])
 
         if not update_fields:
             return False
 
-        # 添加更新时间
         update_fields['updated_at'] = datetime.now().isoformat()
 
-        # 构建更新语句
         set_clause = ', '.join([f"{k} = ?" for k in update_fields.keys()])
         values = list(update_fields.values()) + [walnut_id]
 
@@ -416,6 +503,139 @@ class DatabaseManager:
         conn.close()
 
         return rows_affected > 0
+
+    def update_multi_dim_score(self,
+                                walnut_id: str,
+                                multi_dim_score: float,
+                                multi_dim_grade: str,
+                                texture_score: Optional[float] = None,
+                                shape_score: Optional[float] = None,
+                                cortex_score: Optional[float] = None,
+                                size_symmetry_score: Optional[float] = None,
+                                aging_detection: Optional[Dict] = None) -> bool:
+        """
+        更新多维评分结果
+
+        Args:
+            walnut_id: 核桃唯一标识
+            multi_dim_score: 多维综合评分
+            multi_dim_grade: 多维综合等级
+            texture_score: 纹路评分
+            shape_score: 形状评分
+            cortex_score: 皮质评分
+            size_symmetry_score: 尺寸对称评分
+            aging_detection: 做旧检测结果字典
+
+        Returns:
+            是否更新成功
+        """
+        update_fields = {
+            'multi_dim_score': multi_dim_score,
+            'multi_dim_grade': multi_dim_grade
+        }
+
+        if texture_score is not None:
+            update_fields['texture_score'] = texture_score
+        if shape_score is not None:
+            update_fields['shape_score'] = shape_score
+        if cortex_score is not None:
+            update_fields['cortex_score'] = cortex_score
+        if size_symmetry_score is not None:
+            update_fields['size_symmetry_score'] = size_symmetry_score
+
+        if aging_detection:
+            update_fields['is_artificial_aging'] = 1 if aging_detection.get('is_artificial', False) else 0
+            update_fields['aging_type'] = aging_detection.get('aging_type')
+            update_fields['aging_risk_level'] = aging_detection.get('risk_level')
+            update_fields['aging_confidence'] = aging_detection.get('confidence')
+            if aging_detection.get('warnings'):
+                update_fields['aging_warnings'] = self._dict_to_json(aging_detection['warnings'])
+
+        return self.update_walnut_profile(walnut_id, **update_fields)
+
+    def add_scoring_history(self,
+                            walnut_id: str,
+                            score_type: str,
+                            old_score: Optional[float] = None,
+                            new_score: Optional[float] = None,
+                            old_grade: Optional[str] = None,
+                            new_grade: Optional[str] = None,
+                            score_details: Optional[Dict] = None) -> int:
+        """
+        添加评分历史记录
+
+        Args:
+            walnut_id: 核桃唯一标识
+            score_type: 评分类型（'traditional' 或 'multi_dim'）
+            old_score: 旧评分
+            new_score: 新评分
+            old_grade: 旧等级
+            new_grade: 新等级
+            score_details: 评分详情字典
+
+        Returns:
+            插入的记录ID
+        """
+        conn = self._get_connection()
+        cursor = conn.cursor()
+
+        details_json = None
+        if score_details:
+            details_json = self._dict_to_json(score_details)
+
+        try:
+            cursor.execute('''
+                INSERT INTO scoring_history
+                (walnut_id, score_type, old_score, new_score, old_grade, new_grade, score_details, changed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                walnut_id, score_type, old_score, new_score,
+                old_grade, new_grade, details_json, datetime.now().isoformat()
+            ))
+
+            history_id = cursor.lastrowid
+            conn.commit()
+            return history_id
+
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            raise ValueError(f"无法添加评分历史，核桃ID不存在: {walnut_id}")
+
+        finally:
+            conn.close()
+
+    def get_scoring_history(self, walnut_id: str, limit: int = 50) -> List[Dict]:
+        """
+        获取核桃的评分历史
+
+        Args:
+            walnut_id: 核桃唯一标识
+            limit: 返回记录数量限制
+
+        Returns:
+            评分历史列表
+        """
+        conn = self._get_connection()
+        cursor = conn.cursor()
+
+        cursor.execute('''
+            SELECT * FROM scoring_history 
+            WHERE walnut_id = ? 
+            ORDER BY changed_at DESC 
+            LIMIT ?
+        ''', (walnut_id, limit))
+
+        rows = cursor.fetchall()
+        conn.close()
+
+        history_list = []
+        for row in rows:
+            row_dict = dict(row)
+            if row_dict.get('score_details'):
+                row_dict['score_details'] = self._json_to_dict(row_dict['score_details'])
+            history_list.append(row_dict)
+
+        return history_list
 
     def delete_walnut(self, walnut_id: str) -> bool:
         """
