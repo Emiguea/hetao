@@ -16,6 +16,16 @@ preprocessing:
     lower_threshold: 50
     upper_threshold: 150
     aperture_size: 3
+  # 同态滤波参数（消除光照不均和色温差异）
+  homomorphic:
+    enabled: true
+    gamma_low: 0.5
+    gamma_high: 1.5
+    cutoff_freq: 30
+  # 色温校正参数
+  color_correction:
+    enabled: true
+    target_temp: 6500.0
 
 # 特征提取配置
 feature_extraction:
@@ -31,6 +41,32 @@ feature_extraction:
     std: [0.229, 0.224, 0.225]
   # 设备选择（cuda或cpu）
   device: 'cuda'
+  # 多尺度LBP参数（捕捉不同尺度的纹理）
+  multi_scale_lbp:
+    enabled: true
+    use_uniform: true
+    # 尺度定义：每个元素为(num_points, radius)
+    # 小半径：捕捉细密纹路（如核桃沟壑的细节）
+    # 大半径：捕捉整体纹理模式
+    scales:
+      - [8, 1]
+      - [8, 2]
+      - [16, 2]
+      - [16, 3]
+  # HOG特征参数（形状描述，辅助形态分类）
+  hog:
+    enabled: true
+    orientations: 9
+    pixels_per_cell: [8, 8]
+    cells_per_block: [2, 2]
+    block_norm: 'L2-Hys'
+  # 特征融合参数
+  feature_fusion:
+    # 融合方法：concatenate, weighted_sum, attention
+    method: 'concatenate'
+    # 加权融合时的权重
+    deep_weight: 0.6
+    handcrafted_weight: 0.4
 
 # 数据库配置
 database:
@@ -62,9 +98,26 @@ scoring:
     texture:
       name: '纹路评分子模型'
       feature_dim: 256
+      # 多尺度LBP参数
+      multi_scale_lbp:
+        enabled: true
+        use_uniform: true
     shape:
       name: '形状评分子模型'
       feature_dim: 64
+      # HOG特征参数
+      hog:
+        enabled: true
+        orientations: 9
+        pixels_per_cell: [8, 8]
+        cells_per_block: [2, 2]
+      # 形状类型分类阈值
+      shape_type_thresholds:
+        # 矮桩：宽高比 > 1.1
+        short_stump_threshold: 1.1
+        # 高桩：宽高比 < 0.9
+        tall_threshold: 0.9
+        # 正桩：0.9 <= 宽高比 <= 1.1
     cortex:
       name: '皮质评分子模型'
       feature_dim: 128

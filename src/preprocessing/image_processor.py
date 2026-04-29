@@ -179,6 +179,103 @@ class ImageProcessor:
 
         return enhanced
 
+    def homomorphic_filter(self, image: np.ndarray, 
+                           gamma_low: float = 0.5, 
+                           gamma_high: float = 1.5,
+                           cutoff_freq: int = 30) -> np.ndarray:
+        """
+        同态滤波：消除光照不均和色温差异
+        
+        原理：将图像分解为光照分量（低频）和反射分量（高频）
+              通过频域滤波增强高频（纹理），抑制低频（光照）
+        
+        Args:
+            image: 输入图像（BGR格式）
+            gamma_low: 低频增益（<1，抑制光照）
+            gamma_high: 高频增益（>1，增强反射/纹理）
+            cutoff_freq: 截止频率（控制平滑程度）
+        
+        Returns:
+            同态滤波后的图像
+        """
+        if len(image.shape) == 3:
+            ycrcb = cv2.cvtColor(image, cv2.COLOR_BGR2YCrCb)
+            y_channel = ycrcb[:, :, 0].astype(np.float32)
+        else:
+            y_channel = image.astype(np.float32)
+        
+        y_channel = y_channel / 255.0
+        
+        log_y = np.log1p(y_channel)
+        
+        dft = cv2.dft(log_y, flags=cv2.DFT_COMPLEX_OUTPUT)
+        dft_shift = np.fft.fftshift(dft)
+        
+        rows, cols = y_channel.shape
+        center_x, center_y = cols // 2, rows // 2
+        
+        x = np.linspace(-center_x, center_x, cols)
+        y = np.linspace(-center_y, center_y, rows)
+        X, Y = np.meshgrid(x, y)
+        
+        distance = np.sqrt(X ** 2 + Y ** 2)
+        
+        H = gamma_high + (gamma_low - gamma_high) / (1 + (cutoff_freq / (distance + 1e-10)) ** 2)
+        
+        H = np.stack([H, H], axis=-1)
+        
+        dft_filtered = dft_shift * H
+        
+        dft_ishift = np.fft.ifftshift(dft_filtered)
+        log_y_filtered = cv2.idft(dft_ishift, flags=cv2.DFT_REAL_OUTPUT)
+        
+        y_filtered = np.expm1(log_y_filtered)
+        
+        y_filtered = np.clip(y_filtered, 0, 1)
+        
+        y_filtered = (y_filtered * 255).astype(np.uint8)
+        
+        if len(image.shape) == 3:
+            ycrcb[:, :, 0] = y_filtered
+            result = cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR)
+        else:
+            result = y_filtered
+        
+        return result
+
+    def color_temperature_correction(self, image: np.ndarray, 
+                                       target_temp: float = 6500.0) -> np.ndarray:
+        """
+        色温校正：将图像色温调整到目标色温
+        
+        Args:
+            image: 输入图像（BGR格式）
+            target_temp: 目标色温（单位：K，默认6500K为标准白光）
+        
+        Returns:
+            色温校正后的图像
+        """
+        lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+        
+        l_channel, a_channel, b_channel = cv2.split(lab)
+        
+        mean_a = np.mean(a_channel)
+        mean_b = np.mean(b_channel)
+        
+        target_a = 128.0
+        target_b = 128.0
+        
+        delta_a = target_a - mean_a
+        delta_b = target_b - mean_b
+        
+        a_channel = np.clip(a_channel + delta_a * 0.5, 0, 255).astype(np.uint8)
+        b_channel = np.clip(b_channel + delta_b * 0.5, 0, 255).astype(np.uint8)
+        
+        corrected_lab = cv2.merge([l_channel, a_channel, b_channel])
+        result = cv2.cvtColor(corrected_lab, cv2.COLOR_LAB2BGR)
+        
+        return result
+
     def edge_detection(self, image: np.ndarray) -> np.ndarray:
         """
         边缘检测
@@ -264,13 +361,18 @@ class ImageProcessor:
 
         return features
 
-    def process_image(self, image_path: str, save_processed: bool = False) -> Dict:
+    def process_image(self, image_path: str, 
+                      save_processed: bool = False,
+                      use_homomorphic: bool = True,
+                      use_color_correction: bool = True) -> Dict:
         """
         完整的图像处理流程
 
         Args:
             image_path: 输入图像路径
             save_processed: 是否保存处理后的图像
+            use_homomorphic: 是否使用同态滤波消除光照差异
+            use_color_correction: 是否使用色温校正
 
         Returns:
             处理结果字典
@@ -281,8 +383,20 @@ class ImageProcessor:
         # 调整尺寸
         resized = self.resize_image(original)
 
+        # 色温校正（可选）
+        if use_color_correction:
+            color_corrected = self.color_temperature_correction(resized)
+        else:
+            color_corrected = resized
+
+        # 同态滤波（可选，消除光照不均）
+        if use_homomorphic:
+            homomorphic = self.homomorphic_filter(color_corrected)
+        else:
+            homomorphic = color_corrected
+
         # 背景分割
-        segmented, mask = self.background_segmentation(resized)
+        segmented, mask = self.background_segmentation(homomorphic)
 
         # 图像校正
         corrected = self.image_correction(segmented, mask)
@@ -303,6 +417,10 @@ class ImageProcessor:
             name, ext = os.path.splitext(filename)
 
             self.save_image(resized, f'data/processed/{name}_resized{ext}')
+            if use_color_correction:
+                self.save_image(color_corrected, f'data/processed/{name}_color_corrected{ext}')
+            if use_homomorphic:
+                self.save_image(homomorphic, f'data/processed/{name}_homomorphic{ext}')
             self.save_image(segmented, f'data/processed/{name}_segmented{ext}')
             self.save_image(corrected, f'data/processed/{name}_corrected{ext}')
             self.save_image(enhanced, f'data/processed/{name}_enhanced{ext}')
@@ -311,6 +429,8 @@ class ImageProcessor:
         return {
             'original': original,
             'resized': resized,
+            'color_corrected': color_corrected,
+            'homomorphic': homomorphic,
             'segmented': segmented,
             'corrected': corrected,
             'enhanced': enhanced,

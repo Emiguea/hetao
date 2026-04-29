@@ -35,14 +35,16 @@ class TextureSubModel(BaseSubModel):
         self.weight = self.weights_config.get('texture', 0.40)
 
     def extract_features(self, image: np.ndarray, mask: Optional[np.ndarray] = None, 
-                         deep_features: Optional[np.ndarray] = None) -> Dict[str, float]:
+                         deep_features: Optional[np.ndarray] = None,
+                         use_multi_scale_lbp: bool = True) -> Dict[str, float]:
         """
-        提取纹路相关特征
+        提取纹路相关特征（增强版，支持多尺度LBP）
 
         Args:
             image: 输入图像（BGR格式）
             mask: 分割掩码（可选）
             deep_features: 深度特征（可选）
+            use_multi_scale_lbp: 是否使用多尺度LBP
 
         Returns:
             纹路特征字典
@@ -71,8 +73,16 @@ class TextureSubModel(BaseSubModel):
         uniformity = np.sum(hist ** 2)
         features['texture_uniformity'] = float(uniformity)
 
-        lbp_features = self._compute_lbp_features(gray)
-        features.update(lbp_features)
+        if use_multi_scale_lbp:
+            multi_scale_lbp = self._compute_multi_scale_lbp_features(gray)
+            features.update(multi_scale_lbp)
+        else:
+            lbp_features = self._compute_lbp_features(gray)
+            features.update(lbp_features)
+
+        if deep_features is not None:
+            fused_features = self._compute_fused_texture_features(gray, deep_features)
+            features.update(fused_features)
 
         glcm_features = self._compute_glcm_features(gray)
         features.update(glcm_features)
@@ -124,6 +134,161 @@ class TextureSubModel(BaseSubModel):
         pattern_count = np.sum(hist > 0.001)
         features['texture_lbp_pattern_diversity'] = float(pattern_count / 256)
 
+        return features
+
+    def _compute_uniform_lbp(self, gray: np.ndarray, num_points: int = 8, radius: int = 1) -> np.ndarray:
+        """
+        计算Uniform LBP（局部二值模式），减少特征维度
+        
+        Uniform LBP是指循环二进制模式中0/1变化次数不超过2次的模式
+        这种模式能有效减少噪声影响，同时保留主要纹理信息
+        
+        Args:
+            gray: 灰度图像
+            num_points: LBP采样点数量
+            radius: 半径
+        
+        Returns:
+            Uniform LBP图像
+        """
+        lbp = np.zeros_like(gray)
+        
+        for i in range(radius, gray.shape[0] - radius):
+            for j in range(radius, gray.shape[1] - radius):
+                center = gray[i, j]
+                pattern = []
+                
+                for k in range(num_points):
+                    theta = 2 * np.pi * k / num_points
+                    x = int(i + radius * np.sin(theta))
+                    y = int(j + radius * np.cos(theta))
+                    pattern.append(1 if gray[x, y] >= center else 0)
+                
+                transitions = 0
+                for k in range(num_points):
+                    if pattern[k] != pattern[(k + 1) % num_points]:
+                        transitions += 1
+                
+                if transitions <= 2:
+                    code = 0
+                    for k in range(num_points):
+                        code |= (pattern[k] << k)
+                    lbp[i, j] = code
+                else:
+                    lbp[i, j] = num_points * (num_points - 1) + 1
+        
+        return lbp
+
+    def _compute_multi_scale_lbp_features(self, gray: np.ndarray,
+                                            scales: list = None) -> Dict[str, float]:
+        """
+        多尺度LBP特征提取：使用不同半径和采样点数量捕捉不同尺度的纹理
+        
+        多尺度LBP能够捕捉从细粒度到粗粒度的纹理信息：
+        - 小半径：捕捉细密纹路（如核桃沟壑的细节）
+        - 大半径：捕捉整体纹理模式
+        
+        Args:
+            gray: 灰度图像
+            scales: 尺度列表，每个元素为(num_points, radius)元组
+        
+        Returns:
+            多尺度LBP特征字典
+        """
+        if scales is None:
+            scales = [
+                (8, 1),
+                (8, 2),
+                (16, 2),
+                (16, 3)
+            ]
+        
+        features = {}
+        lbp_histograms = {}
+        
+        for idx, (num_points, radius) in enumerate(scales):
+            lbp = self._compute_uniform_lbp(gray, num_points, radius)
+            num_bins = num_points * (num_points - 1) + 3
+            
+            hist, _ = np.histogram(lbp.flatten(), bins=num_bins, range=(0, num_bins))
+            hist = hist.astype('float')
+            hist /= (hist.sum() + 1e-10)
+            
+            lbp_histograms[f'scale_{idx}'] = hist
+            
+            prefix = f'lbp_scale_{idx}'
+            
+            features[f'{prefix}_energy'] = float(np.sum(hist ** 2))
+            features[f'{prefix}_entropy'] = float(-np.sum(hist * np.log2(hist + 1e-10)))
+            
+            mean_idx = np.sum(np.arange(len(hist)) * hist)
+            features[f'{prefix}_mean'] = float(mean_idx)
+            
+            var_idx = np.sum((np.arange(len(hist)) - mean_idx) ** 2 * hist)
+            features[f'{prefix}_variance'] = float(var_idx)
+            
+            features[f'{prefix}_skewness'] = float(
+                np.sum((np.arange(len(hist)) - mean_idx) ** 3 * hist) / 
+                (np.sqrt(var_idx) ** 3 + 1e-10)
+            )
+            
+            features[f'{prefix}_kurtosis'] = float(
+                np.sum((np.arange(len(hist)) - mean_idx) ** 4 * hist) / 
+                (var_idx ** 2 + 1e-10) - 3
+            )
+            
+            peak_count = np.sum(hist > np.mean(hist) + np.std(hist))
+            features[f'{prefix}_peak_count'] = float(peak_count / len(hist))
+        
+        hist_list = list(lbp_histograms.values())
+        if len(hist_list) > 1:
+            for i in range(len(hist_list)):
+                for j in range(i + 1, len(hist_list)):
+                    hist_i = hist_list[i]
+                    hist_j = hist_list[j]
+                    
+                    min_len = min(len(hist_i), len(hist_j))
+                    hist_i_resized = hist_i[:min_len]
+                    hist_j_resized = hist_j[:min_len]
+                    
+                    correlation = np.corrcoef(hist_i_resized, hist_j_resized)[0, 1]
+                    features[f'lbp_corr_{i}_{j}'] = float(correlation if not np.isnan(correlation) else 0.0)
+        
+        fine_scale_energy = features.get('lbp_scale_0_energy', 0.1)
+        coarse_scale_energy = features.get('lbp_scale_3_energy', 0.1)
+        features['lbp_fine_coarse_ratio'] = float(fine_scale_energy / (coarse_scale_energy + 1e-10))
+        
+        return features
+
+    def _compute_fused_texture_features(self, 
+                                          gray: np.ndarray,
+                                          deep_features: Optional[np.ndarray] = None) -> Dict[str, float]:
+        """
+        融合多尺度LBP和深度特征，弥补CNN对细密纹路捕捉不足
+        
+        Args:
+            gray: 灰度图像
+            deep_features: 深度特征（可选）
+        
+        Returns:
+            融合特征字典
+        """
+        features = {}
+        
+        multi_scale_lbp = self._compute_multi_scale_lbp_features(gray)
+        features.update(multi_scale_lbp)
+        
+        if deep_features is not None:
+            features['fused_deep_mean'] = float(np.mean(deep_features))
+            features['fused_deep_std'] = float(np.std(deep_features))
+            features['fused_deep_activation'] = float(np.sum(deep_features > 0.1) / len(deep_features))
+            
+            lbp_energies = [multi_scale_lbp.get(f'lbp_scale_{i}_energy', 0.1) for i in range(4)]
+            avg_lbp_energy = np.mean(lbp_energies)
+            
+            deep_norm = np.linalg.norm(deep_features)
+            features['fused_lbp_deep_ratio'] = float(avg_lbp_energy / (deep_norm + 1e-10))
+        
         return features
 
     def _compute_glcm_features(self, gray: np.ndarray) -> Dict[str, float]:
@@ -300,7 +465,11 @@ class TextureSubModel(BaseSubModel):
 
     def _score_texture_richness(self, features: Dict[str, float]) -> float:
         """
-        计算纹理丰富度评分
+        计算纹理丰富度评分（增强版，支持多尺度LBP）
+
+        纹理丰富度评估纹路的清晰度和密度：
+        - 多尺度LBP：细粒度尺度捕捉细密纹路，粗粒度尺度捕捉整体模式
+        - 细粒度/粗粒度能量比：衡量细密纹路的丰富程度
 
         Args:
             features: 特征字典
@@ -319,18 +488,50 @@ class TextureSubModel(BaseSubModel):
             entropy_score = 60 + (entropy - 5.0) * 13.33
         else:
             entropy_score = max(0, 60 - (5.0 - entropy) * 10)
-        score += entropy_score * 0.35
+        score += entropy_score * 0.30
+
+        multi_scale_lbp_score = 50.0
+        lbp_energies = []
+        for i in range(4):
+            energy_key = f'lbp_scale_{i}_energy'
+            if energy_key in features:
+                lbp_energies.append(features[energy_key])
+        
+        if lbp_energies:
+            avg_energy = np.mean(lbp_energies)
+            if avg_energy >= 0.06:
+                multi_scale_lbp_score = 100
+            elif avg_energy >= 0.04:
+                multi_scale_lbp_score = 80 + (avg_energy - 0.04) * 1000
+            elif avg_energy >= 0.02:
+                multi_scale_lbp_score = 60 + (avg_energy - 0.02) * 1000
+            else:
+                multi_scale_lbp_score = max(0, 60 - (0.02 - avg_energy) * 1000)
+        
+        fine_coarse_ratio = features.get('lbp_fine_coarse_ratio', 1.0)
+        if fine_coarse_ratio >= 1.5:
+            ratio_score = 100
+        elif fine_coarse_ratio >= 1.0:
+            ratio_score = 80 + (fine_coarse_ratio - 1.0) * 40
+        elif fine_coarse_ratio >= 0.8:
+            ratio_score = 60 + (fine_coarse_ratio - 0.8) * 100
+        else:
+            ratio_score = max(0, 60 - (0.8 - fine_coarse_ratio) * 100)
+        
+        multi_scale_lbp_combined = (multi_scale_lbp_score * 0.6 + ratio_score * 0.4)
+        score += multi_scale_lbp_combined * 0.35
 
         lbp_pattern = features.get('texture_lbp_pattern_diversity', 0.3)
-        if lbp_pattern >= 0.6:
-            lbp_score = 100
-        elif lbp_pattern >= 0.4:
-            lbp_score = 70 + (lbp_pattern - 0.4) * 150
-        elif lbp_pattern >= 0.2:
-            lbp_score = 50 + (lbp_pattern - 0.2) * 100
-        else:
-            lbp_score = max(0, 50 - (0.2 - lbp_pattern) * 100)
-        score += lbp_score * 0.35
+        if 'lbp_scale_0_energy' not in features:
+            if lbp_pattern >= 0.6:
+                lbp_score = 100
+            elif lbp_pattern >= 0.4:
+                lbp_score = 70 + (lbp_pattern - 0.4) * 150
+            elif lbp_pattern >= 0.2:
+                lbp_score = 50 + (lbp_pattern - 0.2) * 100
+            else:
+                lbp_score = max(0, 50 - (0.2 - lbp_pattern) * 100)
+            score += lbp_score * 0.35
 
         edge_density = features.get('texture_edge_density', 0.1)
         if 0.15 <= edge_density <= 0.35:
@@ -342,7 +543,7 @@ class TextureSubModel(BaseSubModel):
                 edge_score = 70 + (0.40 - edge_density) * 600
         else:
             edge_score = max(0, 50 - abs(edge_density - 0.25) * 200)
-        score += edge_score * 0.30
+        score += edge_score * 0.35
 
         return min(100, max(0, score))
 

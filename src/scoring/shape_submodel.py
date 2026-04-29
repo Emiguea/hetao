@@ -35,14 +35,16 @@ class ShapeSubModel(BaseSubModel):
         self.weight = self.weights_config.get('shape', 0.30)
 
     def extract_features(self, image: np.ndarray, mask: Optional[np.ndarray] = None, 
-                         deep_features: Optional[np.ndarray] = None) -> Dict[str, float]:
+                         deep_features: Optional[np.ndarray] = None,
+                         use_hog: bool = True) -> Dict[str, float]:
         """
-        提取形状相关特征
+        提取形状相关特征（增强版，支持HOG特征）
 
         Args:
             image: 输入图像（BGR格式）
             mask: 分割掩码（必需）
             deep_features: 深度特征（可选）
+            use_hog: 是否使用HOG特征
 
         Returns:
             形状特征字典
@@ -80,11 +82,172 @@ class ShapeSubModel(BaseSubModel):
         hu_moments = self._extract_hu_moments(max_contour)
         features.update(hu_moments)
 
+        if use_hog:
+            hog_features = self._compute_hog_features(image)
+            features.update(hog_features)
+
+            shape_type_features = self._classify_shape_type(features)
+            features.update(shape_type_features)
+
         if deep_features is not None:
             shape_deep_features = self._compute_deep_shape_features(deep_features)
             features.update(shape_deep_features)
 
         return features
+
+    def _compute_hog_features(self, image: np.ndarray,
+                               orientations: int = 9,
+                               pixels_per_cell: tuple = (8, 8),
+                               cells_per_block: tuple = (2, 2)) -> Dict[str, float]:
+        """
+        计算HOG（方向梯度直方图）特征，用于形状描述
+        
+        HOG特征对边缘方向和强度进行编码，特别适合描述：
+        - 整体形状轮廓
+        - 矮桩vs高桩等形态差异
+        - 边缘的方向性特征
+        
+        Args:
+            image: 输入图像（BGR格式）
+            orientations: 梯度方向 bin 数量
+            pixels_per_cell: 每个cell的像素数
+            cells_per_block: 每个block的cell数
+        
+        Returns:
+            HOG统计特征字典
+        """
+        if len(image.shape) == 3:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = image
+        
+        try:
+            win_size = (gray.shape[1] // pixels_per_cell[1] * pixels_per_cell[1],
+                       gray.shape[0] // pixels_per_cell[0] * pixels_per_cell[0])
+            
+            hog = cv2.HOGDescriptor(
+                _winSize=win_size,
+                _blockSize=(cells_per_block[1] * pixels_per_cell[1],
+                           cells_per_block[0] * pixels_per_cell[0]),
+                _blockStride=(pixels_per_cell[1], pixels_per_cell[0]),
+                _cellSize=(pixels_per_cell[1], pixels_per_cell[0]),
+                _nbins=orientations
+            )
+            
+            resized = cv2.resize(gray, win_size)
+            hog_raw = hog.compute(resized)
+            
+            features = {}
+            
+            features['hog_mean'] = float(np.mean(hog_raw))
+            features['hog_std'] = float(np.std(hog_raw))
+            features['hog_max'] = float(np.max(hog_raw))
+            features['hog_min'] = float(np.min(hog_raw))
+            
+            features['hog_energy'] = float(np.sum(hog_raw ** 2))
+            features['hog_entropy'] = float(-np.sum(hog_raw * np.log2(hog_raw + 1e-10)))
+            
+            features['hog_sparsity'] = float(np.sum(np.abs(hog_raw) < 0.01) / len(hog_raw))
+            
+            q1 = np.percentile(hog_raw, 25)
+            q3 = np.percentile(hog_raw, 75)
+            features['hog_iqr'] = float(q3 - q1)
+            
+            features['hog_skewness'] = float(
+                np.sum((hog_raw - np.mean(hog_raw)) ** 3) / 
+                (np.std(hog_raw) ** 3 * len(hog_raw) + 1e-10)
+            )
+            
+            features['hog_kurtosis'] = float(
+                np.sum((hog_raw - np.mean(hog_raw)) ** 4) / 
+                (np.std(hog_raw) ** 4 * len(hog_raw) + 1e-10) - 3
+            )
+            
+            half_len = len(hog_raw) // 2
+            if half_len > 0:
+                left_half = hog_raw[:half_len]
+                right_half = hog_raw[half_len:]
+                
+                min_len = min(len(left_half), len(right_half))
+                left_half = left_half[:min_len]
+                right_half = right_half[:min_len]
+                
+                correlation = np.corrcoef(left_half, right_half)[0, 1]
+                features['hog_symmetry_correlation'] = float(correlation if not np.isnan(correlation) else 0.0)
+                
+                features['hog_left_right_diff'] = float(np.mean(np.abs(left_half - right_half)))
+            
+            return features
+            
+        except Exception as e:
+            return {
+                'hog_mean': 0.0,
+                'hog_std': 0.0,
+                'hog_max': 0.0,
+                'hog_min': 0.0,
+                'hog_energy': 0.0,
+                'hog_entropy': 0.0,
+                'hog_sparsity': 0.0,
+                'hog_iqr': 0.0,
+                'hog_skewness': 0.0,
+                'hog_kurtosis': 0.0,
+                'hog_symmetry_correlation': 0.0,
+                'hog_left_right_diff': 0.0
+            }
+
+    def _classify_shape_type(self, features: Dict[str, float]) -> Dict[str, float]:
+        """
+        形状类型分类：解决"矮桩vs高桩"等形态分类问题
+        
+        形状类型定义：
+        - 矮桩（矮墩型）：宽高比 > 1.1，横向较宽
+        - 高桩（细长型）：宽高比 < 0.9，纵向较长
+        - 正桩（标准型）：0.9 <= 宽高比 <= 1.1，接近圆形
+        
+        Args:
+            features: 形状特征字典
+        
+        Returns:
+            形状类型特征字典
+        """
+        shape_features = {}
+        
+        aspect_ratio = features.get('shape_aspect_ratio', 1.0)
+        ellipse_axis_ratio = features.get('shape_ellipse_axis_ratio', 1.0)
+        eccentricity = features.get('shape_eccentricity', 0.0)
+        
+        avg_ratio = (aspect_ratio + ellipse_axis_ratio) / 2
+        
+        if avg_ratio > 1.1:
+            shape_type = 0.0
+            shape_type_name = '矮桩'
+            shape_confidence = min(1.0, (avg_ratio - 1.1) * 5.0)
+        elif avg_ratio < 0.9:
+            shape_type = 2.0
+            shape_type_name = '高桩'
+            shape_confidence = min(1.0, (0.9 - avg_ratio) * 5.0)
+        else:
+            shape_type = 1.0
+            shape_type_name = '正桩'
+            if avg_ratio >= 0.95 and avg_ratio <= 1.05:
+                shape_confidence = min(1.0, (0.05 - abs(avg_ratio - 1.0)) * 10.0)
+            else:
+                shape_confidence = 0.5
+        
+        shape_features['shape_type'] = shape_type
+        shape_features['shape_type_confidence'] = shape_confidence
+        shape_features['shape_type_ratio'] = avg_ratio
+        
+        shape_features['shape_is_short_stump'] = float(1.0 if avg_ratio > 1.1 else 0.0)
+        shape_features['shape_is_tall'] = float(1.0 if avg_ratio < 0.9 else 0.0)
+        shape_features['shape_is_standard'] = float(1.0 if 0.9 <= avg_ratio <= 1.1 else 0.0)
+        
+        shape_features['shape_eccentricity_score'] = float(1.0 - eccentricity)
+        
+        hog_symmetry = features.get('hog_symmetry_correlation', 0.5)
+        shape_features['shape_hog_symmetry'] = float(hog_symmetry)
+        
+        return shape_features
 
     def _auto_segment(self, image: np.ndarray) -> np.ndarray:
         """
