@@ -113,9 +113,19 @@ class DatabaseManager:
             feature_dim: 特征维度
 
         Returns:
-            特征向量
+            特征向量（1D数组）
         """
-        return np.frombuffer(data, dtype=np.float32).reshape(-1, feature_dim)
+        features = np.frombuffer(data, dtype=np.float32)
+        expected_length = feature_dim
+        actual_length = len(features)
+
+        if actual_length != expected_length:
+            raise ValueError(
+                f"特征维度不匹配：期望 {expected_length} 个元素，实际 {actual_length} 个元素。"
+                f"请检查存储时的特征维度是否正确。"
+            )
+
+        return features
 
     def _dict_to_json(self, data: Dict) -> str:
         """
@@ -305,7 +315,7 @@ class DatabaseManager:
 
         row_dict['deep_features'] = self._deserialize_features(
             row_dict['deep_features'], feature_dim
-        ).flatten()
+        )
 
         row_dict['texture_features'] = self._json_to_dict(row_dict['texture_features'])
         row_dict['shape_features'] = self._json_to_dict(row_dict['shape_features'])
@@ -358,7 +368,7 @@ class DatabaseManager:
 
             row_dict['deep_features'] = self._deserialize_features(
                 row_dict['deep_features'], feature_dim
-            ).flatten()
+            )
 
             row_dict['texture_features'] = self._json_to_dict(row_dict['texture_features'])
             row_dict['shape_features'] = self._json_to_dict(row_dict['shape_features'])
